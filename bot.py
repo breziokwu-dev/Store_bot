@@ -67,7 +67,7 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "chat_id": chat_id
         }
 
-        payment_link = f"https://paystack.shop/pay/3iu2szfm3h amount={product['price']*100}&metadata={json.dumps(metadata)}"
+        payment_link = f"https://paystack.shop/pay/3iu2szfm3h?amount={product['price']*100}&metadata={json.dumps(metadata)}"
 
         await update.message.reply_text(
             f"✅ {text}\nPrice: ${product['price']}\n\n"
