@@ -1,7 +1,8 @@
-# async_store_bot_autodelivery.py
+# async_store_bot_autodelivery_safe.py
 import asyncio
 import json
 import requests
+import urllib.parse
 from telegram import Update, ReplyKeyboardMarkup, Bot
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes
 from fastapi import FastAPI, Request
@@ -18,7 +19,7 @@ PRODUCTS = {
     "E-book": {
         "price": 5,
         "desc": "Learn Python fast!",
-        "file": "ebook.pdf"   # file to send
+        "file": "ebook.pdf"
     },
     "Photoshop Template": {
         "price": 10,
@@ -60,14 +61,15 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif text in PRODUCTS:
         product = PRODUCTS[text]
 
-        # 🔥 IMPORTANT: include chat_id in metadata
+        # 🔥 Safe metadata
         metadata = {
             "product_name": text,
             "buyer_name": user,
             "chat_id": chat_id
         }
+        metadata_str = urllib.parse.quote(json.dumps(metadata))
 
-        payment_link = f"https://paystack.shop/pay/3iu2szfm3h?amount={product['price']*100}&metadata={json.dumps(metadata)}"
+        payment_link = f"https://paystack.shop/pay/3iu2szfm3h?amount={product['price']*100}&metadata={metadata_str}"
 
         await update.message.reply_text(
             f"✅ {text}\nPrice: ${product['price']}\n\n"
@@ -91,25 +93,29 @@ app.add_middleware(
 
 @app.post("/paystack-webhook")
 async def paystack_webhook(req: Request):
-    data = await req.json()
+    try:
+        data = await req.json()
+    except:
+        return {"status": "invalid JSON"}
 
-    if data.get("event") == "charge.success":
-        info = data["data"]
+    event = data.get("event")
+    info = data.get("data", {})
+    metadata = info.get("metadata", {})
 
-        product_name = info["metadata"]["product_name"]
-        buyer_name = info["metadata"]["buyer_name"]
-        chat_id = info["metadata"]["chat_id"]
+    product_name = metadata.get("product_name")
+    buyer_name = metadata.get("buyer_name")
+    chat_id = metadata.get("chat_id")
 
+    if event == "charge.success" and all([product_name, buyer_name, chat_id]):
         # Notify owner
-        message = f"✅ Payment received!\nProduct: {product_name}\nBuyer: {buyer_name}"
+        owner_msg = f"✅ Payment received!\nProduct: {product_name}\nBuyer: {buyer_name}"
         requests.get(
             f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
-            params={"chat_id": OWNER_ID, "text": message}
+            params={"chat_id": OWNER_ID, "text": owner_msg}
         )
 
-        # 🔥 SEND PRODUCT TO BUYER
+        # Send product
         product = PRODUCTS.get(product_name)
-
         if product and product.get("file"):
             try:
                 requests.post(
@@ -117,15 +123,16 @@ async def paystack_webhook(req: Request):
                     data={"chat_id": chat_id},
                     files={"document": open(product["file"], "rb")}
                 )
-            except:
-                # fallback if file fails
+            except Exception as e:
+                # fallback message if sending file fails
+                fallback_msg = f"✅ Payment confirmed!\nYour {product_name} will be sent shortly."
                 requests.get(
                     f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
-                    params={
-                        "chat_id": chat_id,
-                        "text": f"✅ Payment confirmed!\nYour {product_name} will be sent shortly."
-                    }
+                    params={"chat_id": chat_id, "text": fallback_msg}
                 )
+    else:
+        # Metadata missing or event invalid
+        return {"status": "ignored"}
 
     return {"status": "ok"}
 
